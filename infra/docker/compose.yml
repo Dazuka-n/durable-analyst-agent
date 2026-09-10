@@ -1,0 +1,88 @@
+# Dev stack: `make dev` (docker compose -f infra/docker/compose.yml up --build).
+# Prerequisite: cp .env.example .env and set ANTHROPIC_API_KEY.
+#
+# Services: postgres (seeded demo schema + checkpoints) -> migrate (once) -> api.
+# sandbox-image builds durable-analyst-sandbox:latest on the host daemon so the api's
+# first run does not fail on a missing image; `make sandbox-image` does the same by hand.
+
+name: durable-analyst
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: analyst
+      POSTGRES_PASSWORD: analyst
+      POSTGRES_DB: analyst
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # Runs once on an empty data dir: demo tables, data, analyst_ro role.
+      - ../../scripts/seed_demo_db.sql:/docker-entrypoint-initdb.d/10-seed-demo.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U analyst -d analyst"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    build:
+      context: ../..
+      dockerfile: infra/docker/Dockerfile
+    command: ["python", "-m", "durable_analyst.adapters.migrate"]
+    env_file: ../../.env
+    environment:
+      DATABASE_URL: postgresql://analyst:analyst@postgres:5432/analyst
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  sandbox-image:
+    # Thin docker CLI; talks to the host daemon through the socket and builds the
+    # sandbox image there, which is where the api's Docker SDK will look for it.
+    image: docker:27-cli
+    command: ["docker", "build", "-t", "durable-analyst-sandbox:latest", "/src"]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./sandbox:/src:ro
+    restart: "no"
+
+  api:
+    build:
+      context: ../..
+      dockerfile: infra/docker/Dockerfile
+    env_file: ../../.env
+    environment:
+      # Override the localhost URLs in .env with the compose network hostname.
+      DATABASE_URL: postgresql://analyst:analyst@postgres:5432/analyst
+      DATA_DATABASE_URL: postgresql://analyst_ro:analyst_ro@postgres:5432/analyst
+      SANDBOX_BACKEND: docker
+      SANDBOX_IMAGE: durable-analyst-sandbox:latest
+      HOST: 0.0.0.0
+      PORT: "8000"
+    ports:
+      - "8000:8000"
+    volumes:
+      # !!! DEV ONLY (ADR-003). Mounting the Docker socket gives this container root-
+      # !!! equivalent control of the host daemon. It exists so the api can spawn sibling
+      # !!! sandbox containers locally. Never ship this mount; prod uses SANDBOX_BACKEND=e2b
+      # !!! or a dedicated DinD task.
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      sandbox-image:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/healthz').read()"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 20s
+
+volumes:
+  pgdata:
