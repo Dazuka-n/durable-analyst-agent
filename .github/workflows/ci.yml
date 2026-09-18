@@ -1,0 +1,126 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write # eval-gate PR comment
+
+env:
+  UV_PYTHON: "3.12"
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --frozen --extra dev
+      - run: make lint
+
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --frozen --extra dev
+      - run: uv run pytest tests/unit --cov --cov-report=xml --cov-report=term
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage.xml
+
+  integration:
+    runs-on: ubuntu-latest # has docker; testcontainers start Postgres, the sandbox needs the image
+    needs: [lint, unit]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --frozen --extra dev
+      - run: make sandbox-image
+      - run: uv run pytest tests/integration -m integration
+        env:
+          ANTHROPIC_API_KEY: ci-dummy # integration tests do not call the model; Settings requires the field
+
+  eval-gate:
+    runs-on: ubuntu-latest
+    needs: [lint, unit]
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: analyst
+          POSTGRES_PASSWORD: analyst
+          POSTGRES_DB: analyst
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U analyst -d analyst"
+          --health-interval 3s --health-timeout 3s --health-retries 20
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      DATABASE_URL: postgresql://analyst:analyst@localhost:5432/analyst
+      DATA_DATABASE_URL: postgresql://analyst_ro:analyst_ro@localhost:5432/analyst
+      ENV: test
+    steps:
+      - uses: actions/checkout@v4
+      - id: preflight
+        # Forks and dependabot PRs have no secret: skip loudly instead of failing.
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "::warning::ANTHROPIC_API_KEY not available; skipping eval gate"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.preflight.outputs.run == 'true'
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - if: steps.preflight.outputs.run == 'true'
+        run: uv sync --frozen --extra dev
+      - if: steps.preflight.outputs.run == 'true'
+        name: Seed demo schema
+        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f scripts/seed_demo_db.sql
+      - if: steps.preflight.outputs.run == 'true'
+        run: make sandbox-image
+      - if: steps.preflight.outputs.run == 'true'
+        run: uv run python -m durable_analyst.adapters.migrate
+      - if: steps.preflight.outputs.run == 'true'
+        name: Run eval gate
+        # PRs: 10-task smoke run, auto-approve interrupts. main: the full set.
+        run: >-
+          uv run python -m tests.evals.run --tasks tests/evals/tasks.jsonl
+          --gate tests/evals/baseline.json --max-drop 0.05 --auto-approve
+          ${{ github.event_name == 'pull_request' && '--limit 10' || '' }}
+      - if: always() && steps.preflight.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-results
+          path: eval-results/
+      - if: always() && github.event_name == 'pull_request' && steps.preflight.outputs.run == 'true' && hashFiles('eval-results/summary.md') != ''
+        uses: marocchino/sticky-pull-request-comment@v2
+        with:
+          header: eval-gate
+          path: eval-results/summary.md
+
+  # deploy:
+  #   needs: [integration, eval-gate]
+  #   if: github.ref == 'refs/heads/main'
+  #   runs-on: ubuntu-latest
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #     - run: docker build -f infra/docker/Dockerfile -t $REGISTRY/durable-analyst-api:${{ github.sha }} .
+  #     - run: docker push ... && aws ecs update-service ... (SANDBOX_BACKEND=e2b in prod, ADR-003)
