@@ -36,7 +36,7 @@ jobs:
           enable-cache: true
       - run: uv sync --frozen --extra dev
       - run: uv run pytest tests/unit --cov --cov-report=xml --cov-report=term
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: coverage
           path: coverage.xml
@@ -106,7 +106,7 @@ jobs:
           --gate tests/evals/baseline.json --max-drop 0.05 --auto-approve
           ${{ github.event_name == 'pull_request' && '--limit 10' || '' }}
       - if: always() && steps.preflight.outputs.run == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: eval-results
           path: eval-results/
