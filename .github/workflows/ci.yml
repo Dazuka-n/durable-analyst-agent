@@ -20,7 +20,7 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
@@ -30,7 +30,7 @@ jobs:
   unit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
@@ -45,7 +45,7 @@ jobs:
     runs-on: ubuntu-latest # has docker; testcontainers start Postgres, the sandbox needs the image
     needs: [lint, unit]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
@@ -75,7 +75,7 @@ jobs:
       DATA_DATABASE_URL: postgresql://analyst_ro:analyst_ro@localhost:5432/analyst
       ENV: test
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - id: preflight
         # Forks and dependabot PRs have no secret: skip loudly instead of failing.
         run: |
@@ -121,6 +121,6 @@ jobs:
   #   if: github.ref == 'refs/heads/main'
   #   runs-on: ubuntu-latest
   #   steps:
-  #     - uses: actions/checkout@v4
+  #     - uses: actions/checkout@v7
   #     - run: docker build -f infra/docker/Dockerfile -t $REGISTRY/durable-analyst-api:${{ github.sha }} .
   #     - run: docker push ... && aws ecs update-service ... (SANDBOX_BACKEND=e2b in prod, ADR-003)
