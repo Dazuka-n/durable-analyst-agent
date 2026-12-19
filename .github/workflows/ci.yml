@@ -111,7 +111,7 @@ jobs:
           name: eval-results
           path: eval-results/
       - if: always() && github.event_name == 'pull_request' && steps.preflight.outputs.run == 'true' && hashFiles('eval-results/summary.md') != ''
-        uses: marocchino/sticky-pull-request-comment@v2
+        uses: marocchino/sticky-pull-request-comment@v4
         with:
           header: eval-gate
           path: eval-results/summary.md
